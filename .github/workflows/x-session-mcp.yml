@@ -18,13 +18,14 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: '3.13'
           cache: 'pip'
 
       - name: Install dependencies
         run: |
           pip install -r requirements.lock
           pip install -r requirements-dev.txt
+          pip check
 
       - name: Ruff - Lint & Format Check
         run: |

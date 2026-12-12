@@ -6,7 +6,8 @@ MCP server for X that uses your logged-in session cookies
 upstream twikit has been broken against X since March 2026.
 
 Fork of [touchmeangel/twitter-mcp-server](https://github.com/touchmeangel/twitter-mcp-server)
-with stdio support, mcp SDK 2.x, and the fixes listed in the git log.
+using Python 3.13 and FastMCP 4.1.4 over the MCP SDK 2.3.0. Both stdio and
+Streamable HTTP expose the same ten tools and plain text results.
 
 ## Tools
 ### Reading Tools (read-only)
@@ -53,7 +54,7 @@ Every tool that returns tweets returns a JSON list of:
 ### stdio (local)
 
 ```bash
-uv venv --python 3.14 .venv
+uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.lock
 cp .env.example .env   # fill in X_AUTH_TOKEN and X_CT0
 chmod 600 .env
@@ -75,7 +76,7 @@ does not matter. `X_AUTH_TOKEN`/`X_CT0` can also be passed as env vars
 (`TWITTER_AUTH_TOKEN`/`TWITTER_CT0` still work as aliases).
 
 `requirements.txt` lists the direct dependencies; `requirements.lock` is the
-full tested set (`uv pip compile requirements.txt --python-version 3.14 -o
+full tested set (`uv pip compile requirements.txt --python-version 3.13 -o
 requirements.lock` after changing it).
 
 ### Streamable HTTP
@@ -86,8 +87,10 @@ Set `APP_PORT` (and optionally `APP_HOST`, default `127.0.0.1`):
 APP_PORT=3000 .venv/bin/python main.py
 ```
 
-Connect to `http://localhost:3000/mcp`. `/x` is the same endpoint (the public
-gateway path `https://mcp.31415926.xyz/x` is rewritten to `/mcp` in the app).
+Connect to `http://localhost:3000/mcp`. A gateway can map its public `/x`
+route to `/mcp`. The application also accepts `/x` directly for existing
+clients. Pass the current authorization header on every tool call, even
+when reusing a session.
 
 Every request must identify the caller. Either send that request's own cookies:
 
@@ -109,8 +112,8 @@ MySQL table is empty. On localhost, requests with a foreign `Host` or `Origin`
 are rejected (DNS-rebinding protection).
 
 The cookies and the app token travel in plaintext, so put a TLS proxy in front
-of anything that is not localhost. Binding `APP_HOST=0.0.0.0` (needed inside
-Docker) turns the Host/Origin checks off.
+of anything that is not localhost. When binding `APP_HOST=0.0.0.0` inside
+Docker, publish only on loopback and enforce host and origin policy at the proxy.
 
 ### Docker
 
@@ -119,8 +122,10 @@ docker build -t x-session-mcp .
 docker run --rm -e APP_PORT=3000 -e APP_HOST=0.0.0.0 -p 127.0.0.1:3000:3000 x-session-mcp
 ```
 
-The image installs from `requirements.lock`, contains only `main.py` and
-`config.py`, and runs as a non-root user.
+The builder installs `requirements.lock` into a virtual environment. The
+runtime uses the same pinned Python 3.13 slim base, copies the environment
+and `main.py`, `config.py`, `session_store.py`, and runs as UID 1600. Git and
+uv stay in the build stage.
 
 ## How it talks to X
 

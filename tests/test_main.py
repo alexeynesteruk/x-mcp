@@ -1,17 +1,20 @@
 """Unit tests for x-session-mcp."""
 
 import asyncio
+import hashlib
 import json
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+import mcp
 import pytest
-from mcp import Client as MCPClient
-from mcp.server.mcpserver.exceptions import ToolError
+from fastmcp import Client as MCPClient
+from fastmcp.exceptions import ToolError
 from twikit import errors
 from twikit.tweet import tweet_from_data
 
@@ -693,7 +696,7 @@ async def test_get_replies_tool(twikit_client):
 
 async def test_tools_listed_with_annotations_and_integer_count():
     async with MCPClient(main.mcp) as client:
-        tools = {t.name: t for t in (await client.list_tools()).tools}
+        tools = {t.name: t for t in await client.list_tools()}
 
     assert set(tools) == {
         "get_tweets",
@@ -726,7 +729,7 @@ async def test_call_tool_accepts_int_or_numeric_string(twikit_client, count):
         ]
     )
     async with MCPClient(main.mcp) as client:
-        result = await client.call_tool("get_trends", {"count": count})
+        result = await client.call_tool_mcp("get_trends", {"count": count})
 
     assert not result.is_error
     assert len(json.loads(result.content[0].text)) == 3
@@ -736,7 +739,7 @@ async def test_call_tool_error_is_tool_error(twikit_client, monkeypatch):
     monkeypatch.delenv("X_CT0", raising=False)
     monkeypatch.delenv("TWITTER_CT0", raising=False)
     async with MCPClient(main.mcp) as client:
-        result = await client.call_tool("get_profile", {"username": "x"})
+        result = await client.call_tool_mcp("get_profile", {"username": "x"})
     assert result.is_error
     assert "AUTH_REQUIRED" in result.content[0].text
 
@@ -746,47 +749,76 @@ async def test_call_tool_error_is_tool_error(twikit_client, monkeypatch):
 # ============================================================================
 
 
-async def http_call(
-    app, headers: dict, name: str, arguments: dict, path: str = "/mcp"
-) -> dict:
+def rpc_result(response):
+    response.raise_for_status()
+    assert response.headers["content-type"].startswith("text/event-stream")
+    data = [
+        s[5:]
+        for s in response.text.splitlines()
+        if s.startswith("data:") and s[5:].strip()
+    ]
+    return json.loads(data[-1])["result"]
+
+
+@asynccontextmanager
+async def http_session(app, headers, path="/mcp", version="2025-06-18"):
     base = {
         "content-type": "application/json",
         "accept": "application/json, text/event-stream",
     }
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
-        transport=transport, base_url="http://127.0.0.1:3000"
+        transport=transport, base_url="http://127.0.0.1:3000", headers=base
     ) as c:
         initialize = {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": version,
                 "capabilities": {},
                 "clientInfo": {"name": "t", "version": "0"},
             },
         }
-        r = await c.post(path, headers=base | headers, json=initialize)
-        h = base | headers | {"mcp-protocol-version": "2025-06-18"}
-        if sid := r.headers.get("mcp-session-id"):
-            h["mcp-session-id"] = sid
-        await c.post(
+        r = await c.post(path, headers=headers, json=initialize)
+        initialized = rpc_result(r)
+        assert initialized["protocolVersion"] == version
+        c.headers.update(
+            {
+                "mcp-protocol-version": version,
+                "mcp-session-id": r.headers["mcp-session-id"],
+            }
+        )
+        ready = await c.post(
             path,
-            headers=h,
+            headers=headers,
             json={"jsonrpc": "2.0", "method": "notifications/initialized"},
         )
-        call = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-        }
-        r = await c.post(path, headers=h, json=call)
-    if r.headers.get("content-type", "").startswith("text/event-stream"):
-        data = [ln[5:] for ln in r.text.splitlines() if ln.startswith("data:")]
-        return json.loads(data[-1])["result"]
-    return r.json()["result"]
+        ready.raise_for_status()
+        request_id = 1
+
+        async def request(method, params, auth):
+            nonlocal request_id
+            request_id += 1
+            message = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params,
+            }
+            return rpc_result(await c.post(path, headers=auth, json=message))
+
+        yield initialized, request
+        (await c.delete(path, headers=headers)).raise_for_status()
+
+
+async def http_call(
+    app, headers: dict, name: str, arguments: dict, path: str = "/mcp"
+) -> dict:
+    async with http_session(app, headers, path) as (_, request):
+        return await request(
+            "tools/call", {"name": name, "arguments": arguments}, headers
+        )
 
 
 @asynccontextmanager
@@ -797,6 +829,119 @@ async def http_app(monkeypatch):
     app = main.build_http_app("127.0.0.1")
     async with app.router.lifespan_context(app):
         yield app
+
+
+def fingerprint(value):
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/x"])
+async def test_previous_sdk_http_contract(monkeypatch, path):
+    async with (
+        http_app(monkeypatch) as app,
+        http_session(app, {}, path, "2025-03-26") as (initialized, request),
+    ):
+        tools = (await request("tools/list", {}, {}))["tools"]
+        assert await request("ping", {}, {}) == {}
+    schemas = {t["name"]: fingerprint(t["inputSchema"]) for t in tools}
+    # Fingerprints of the original SDK 2.3 initialize and tools/list responses.
+    assert (
+        fingerprint(initialized["capabilities"])
+        == "8a180b4934ffbe3e88a01b1e1c9786601f8e336989e4f893a32fc36dc86e70c9"
+    )
+    assert (
+        fingerprint(schemas)
+        == "26317c9079e5f97879908572ba052b0fd4fb19539f5cd2e848c5dcaeb655f73e"
+    )
+
+
+async def test_extra_fields_are_ignored_and_cannot_supply_http_credentials(
+    monkeypatch, twikit_client
+):
+    args = {
+        "username": "x",
+        "ctx": {"headers": {"authorization": "Bearer wrong:token"}},
+    }
+    async with http_app(monkeypatch) as app:
+        result = await http_call(app, {}, "get_profile", args)
+        assert result["isError"] and "AUTH_REQUIRED" in result["content"][0]["text"]
+        twikit_client.set_cookies.assert_not_called()
+        twikit_client.get_user_by_screen_name = AsyncMock(return_value=make_user())
+        allowed = await http_call(
+            app, {"Authorization": "Bearer right:csrf"}, "get_profile", args
+        )
+    assert allowed["isError"] is False
+    twikit_client.set_cookies.assert_called_once_with(
+        {"auth_token": "right", "ct0": "csrf"}
+    )
+
+
+async def test_http_session_authorizes_each_call(monkeypatch, twikit_client):
+    first = {"Authorization": "Bearer first:csrf"}
+    params = {"name": "get_profile", "arguments": {"username": "x"}}
+    twikit_client.get_user_by_screen_name = AsyncMock(return_value=make_user())
+    async with http_app(monkeypatch) as app, http_session(app, first) as (_, request):
+        denied = await request("tools/call", params, {})
+        assert denied["isError"] and "AUTH_REQUIRED" in denied["content"][0]["text"]
+        twikit_client.set_cookies.assert_not_called()
+        result = await request(
+            "tools/call", params, {"Authorization": "Bearer second:csrf"}
+        )
+        assert result["isError"] is False
+        twikit_client.set_cookies.assert_called_once_with(
+            {"auth_token": "second", "ct0": "csrf"}
+        )
+        rejected = await request(
+            "tools/call", params, {"Authorization": "Bearer invalid"}
+        )
+        assert rejected["isError"] and "AUTH_REQUIRED" in rejected["content"][0]["text"]
+
+
+async def test_direct_http_app_without_port_never_uses_stdio_cookies(twikit_client):
+    app = main.build_http_app("127.0.0.1")
+    async with app.router.lifespan_context(app):
+        result = await http_call(app, {}, "get_profile", {"username": "x"})
+    assert result["isError"] and "AUTH_REQUIRED" in result["content"][0]["text"]
+    twikit_client.set_cookies.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ({"Host": "untrusted.invalid"}, 421),
+        ({"Origin": "https://untrusted.invalid"}, 403),
+    ],
+)
+async def test_local_http_rejects_untrusted_host_or_origin(
+    monkeypatch, header, expected
+):
+    async with (
+        http_app(monkeypatch) as app,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:3000"
+        ) as client,
+    ):
+        result = await client.post("/x", headers=header, json={})
+        assert result.status_code == expected
+
+
+async def test_stdio_compatible_with_sdk_client():
+    params = mcp.StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(main.__file__).resolve())],
+        env={
+            "APP_PORT": "",
+            "PYTHON_DOTENV_DISABLED": "1",
+            "X_AUTH_TOKEN": "",
+            "X_CT0": "",
+        },
+    )
+    async with mcp.Client(params, read_timeout_seconds=15) as client:
+        tools = (await client.list_tools()).tools
+        assert len(tools) == 10
+        result = await client.call_tool("get_profile", {"username": "x"})
+    assert result.is_error and "AUTH_REQUIRED" in result.content[0].text
 
 
 async def test_http_without_bearer_never_uses_owner_cookies(monkeypatch, twikit_client):
@@ -1543,7 +1688,7 @@ async def test_one_slow_handshake_does_not_block_other_users(monkeypatch):
         return client
 
     def ctx(token):
-        return SimpleNamespace(headers={"authorization": f"Bearer {token}:c"})
+        return {"authorization": f"Bearer {token}:c"}
 
     with patch("main.XClient", side_effect=make):
         await asyncio.gather(get_client(ctx("slow")), get_client(ctx("fast")))
@@ -1575,7 +1720,7 @@ async def test_get_profile_expands_urls(twikit_client):
 
 async def test_schema_carries_parameter_docs_and_no_wrapped_output():
     async with MCPClient(main.mcp) as client:
-        tools = {t.name: t for t in (await client.list_tools()).tools}
+        tools = {t.name: t for t in await client.list_tools()}
     count = tools["get_tweets"].input_schema["properties"]["count"]
     assert count["minimum"] == 1 and count["maximum"] == 50 and "description" in count
     username = tools["get_tweets"].input_schema["properties"]["username"]
@@ -1586,7 +1731,7 @@ async def test_schema_carries_parameter_docs_and_no_wrapped_output():
 async def test_tool_result_is_plain_json_text(twikit_client):
     twikit_client.get_user_by_screen_name = AsyncMock(return_value=make_user())
     async with MCPClient(main.mcp) as client:
-        result = await client.call_tool("get_profile", {"username": "@testuser"})
+        result = await client.call_tool_mcp("get_profile", {"username": "@testuser"})
     assert not result.is_error
     assert result.structured_content is None
     assert json.loads(result.content[0].text)["username"] == "testuser"
@@ -1594,7 +1739,7 @@ async def test_tool_result_is_plain_json_text(twikit_client):
 
 async def test_count_out_of_range_rejected_by_schema(twikit_client):
     async with MCPClient(main.mcp) as client:
-        result = await client.call_tool("get_trends", {"count": 51})
+        result = await client.call_tool_mcp("get_trends", {"count": 51})
     assert result.is_error
 
 
@@ -1905,7 +2050,7 @@ async def test_concurrent_handshakes_are_capped(monkeypatch):
         return client
 
     def ctx(i):
-        return SimpleNamespace(headers={"authorization": f"Bearer tok{i}:c"})
+        return {"authorization": f"Bearer tok{i}:c"}
 
     with patch("main.XClient", side_effect=make):
         await asyncio.gather(*(get_client(ctx(i)) for i in range(6)))
@@ -1999,7 +2144,7 @@ async def test_cold_client_evicted_before_waiter_resumes_is_not_used(monkeypatch
         return client
 
     async def use(token):
-        ctx = SimpleNamespace(headers={"authorization": f"Bearer {token}:c"})
+        ctx = {"authorization": f"Bearer {token}:c"}
         async with main.x_client(ctx) as client:
             assert not client.evicted, "an evicted client must be reacquired before use"
             client.http.aclose.assert_not_awaited()
