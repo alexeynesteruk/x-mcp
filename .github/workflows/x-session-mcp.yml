@@ -33,3 +33,20 @@ jobs:
 
       - name: Run Tests with Coverage
         run: pytest --cov --junitxml=junit.xml
+
+  router-ci:
+    needs: quality-checks
+    if: github.event_name == 'push' && github.repository == 'alexeynesteruk/x-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Mark the tested revision for the deployment repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="tags/router-ci/$GITHUB_SHA"
+          if ! gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA"; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --jq .object.sha)" = "$GITHUB_SHA"
+          fi
