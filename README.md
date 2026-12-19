@@ -35,6 +35,11 @@ about 10-20 items a page; at most 5 pages per call). Tools carry MCP
 reads and prompt on writes. Liking or retweeting something already
 liked/retweeted succeeds with `"already_done": true`. Write responses are checked for all reported errors. An unconfirmed write returns an error telling you to check the account before retrying, because the action may already have taken effect.
 
+Treat `count` as an upper bound. A rate limit or network error on a later
+page can leave a successful result incomplete. Check the server log for
+`Stopped paging` or `Stopped paging replies` before interpreting a short
+result as the end of the timeline.
+
 ### Tweet fields
 
 Every tool that returns tweets returns a JSON list of:
@@ -92,7 +97,10 @@ route to `/mcp`. The application also accepts `/x` directly for existing
 clients. Pass the current authorization header on every tool call, even
 when reusing a session.
 
-Every request must identify the caller. Either send that request's own cookies:
+Tool calls require authentication. A successful `initialize` or `tools/list`
+does not validate the stored X cookies. After rotating them, use a read such
+as `get_profile` with a known username to check the session. For a direct
+HTTP client, either send that request's own cookies:
 
 ```
 Authorization: Bearer <auth_token>:<ct0>
