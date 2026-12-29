@@ -50,7 +50,10 @@ class SDKCompatibility(Middleware):
             return None
         # The X tools are static. We never publish list changes or logs.
         caps = result.capabilities
-        update = {"logging": None}
+        # FastMCP 4.2 advertises MCP Apps by default. X serves no UI resources.
+        extensions = dict(caps.extensions or {})
+        extensions.pop("io.modelcontextprotocol/ui", None)
+        update = {"logging": None, "extensions": extensions or None}
         for key in ("prompts", "resources", "tools"):
             group = getattr(caps, key, None)
             if group is not None:

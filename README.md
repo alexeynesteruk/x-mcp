@@ -6,8 +6,9 @@ MCP server for X that uses your logged-in session cookies
 upstream twikit has been broken against X since March 2026.
 
 Fork of [touchmeangel/twitter-mcp-server](https://github.com/touchmeangel/twitter-mcp-server)
-using Python 3.13 and FastMCP 4.1.4 over the MCP SDK 2.3.0. Both stdio and
-Streamable HTTP expose the same ten tools and plain text results.
+using Python 3.13.18, FastMCP 4.2.11 and the MCP SDK 2.4.1. Both stdio and
+Streamable HTTP expose the same ten tools and plain text results. The HTTP
+server uses Uvicorn 0.58.0.
 
 ## Tools
 ### Reading Tools (read-only)
@@ -59,7 +60,7 @@ Every tool that returns tweets returns a JSON list of:
 ### stdio (local)
 
 ```bash
-uv venv --python 3.13 .venv
+uv venv --python 3.13.18 .venv
 uv pip install --python .venv/bin/python -r requirements.lock
 cp .env.example .env   # fill in X_AUTH_TOKEN and X_CT0
 chmod 600 .env
@@ -81,7 +82,7 @@ does not matter. `X_AUTH_TOKEN`/`X_CT0` can also be passed as env vars
 (`TWITTER_AUTH_TOKEN`/`TWITTER_CT0` still work as aliases).
 
 `requirements.txt` lists the direct dependencies; `requirements.lock` is the
-full tested set (`uv pip compile requirements.txt --python-version 3.13 -o
+full tested set (`uv pip compile requirements.txt --python-version 3.13.18 -o
 requirements.lock` after changing it).
 
 ### Streamable HTTP
@@ -131,7 +132,7 @@ docker run --rm -e APP_PORT=3000 -e APP_HOST=0.0.0.0 -p 127.0.0.1:3000:3000 x-se
 ```
 
 The builder installs `requirements.lock` into a virtual environment. The
-runtime uses the same pinned Python 3.13 slim base, copies the environment
+runtime uses the same pinned Python 3.13.18 slim base, copies the environment
 and `main.py`, `config.py`, `session_store.py`, and runs as UID 1600. Git and
 uv stay in the build stage.
 
