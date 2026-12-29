@@ -188,7 +188,7 @@ six==1.17.0
     # via js2py-3-13
 socksio==1.0.0
     # via httpx
-soupsieve==2.10
+soupsieve==4.1.6
     # via beautifulsoup4
 sse-starlette==3.5.0
     # via mcp
