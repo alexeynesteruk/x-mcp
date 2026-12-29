@@ -694,6 +694,17 @@ async def test_get_replies_tool(twikit_client):
 # ============================================================================
 
 
+async def test_modern_discovery_keeps_static_capabilities():
+    async with MCPClient(main.mcp) as client:
+        discovery = client.session.discover_result
+        assert discovery is not None
+        caps = discovery.capabilities
+        assert caps.tools.list_changed is False
+        assert caps.prompts.list_changed is False
+        assert caps.resources.list_changed is False
+        assert caps.resources.subscribe is False
+
+
 async def test_tools_listed_with_annotations_and_integer_count():
     async with MCPClient(main.mcp) as client:
         tools = {t.name: t for t in await client.list_tools()}

@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 import httpx
 import uvicorn
-from fastmcp import FastMCP
+from fastmcp import FastMCP, settings
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import Middleware
@@ -96,6 +96,9 @@ class SDKCompatibility(Middleware):
         return await call_next(context)
 
 
+# X has static lists. FastMCP 4.2 otherwise opens a subscription listener
+# and advertises change notifications to 2026-07-28 clients.
+settings.enable_subscriptions_listen = False
 mcp = FastMCP(
     name="x-session-mcp", mask_error_details=True, middleware=[SDKCompatibility()]
 )
